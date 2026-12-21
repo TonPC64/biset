@@ -26,6 +26,7 @@ describe('detectReceiptDate', () => {
 describe('detectPrintedTotal', () => {
   it('ignores Subtotal and parses formatted Total amounts', () => {
     expect(detectPrintedTotal('Sub Total 1,876.00\nTotal 1,817.00')).toBe(1817)
+    expect(detectPrintedTotal('Total 1,054')).toBe(1054)
     expect(detectPrintedTotal('Total 621.50\nMAST 522440')).toBe(621.5)
     expect(detectPrintedTotal('No total here')).toBeNull()
   })
@@ -74,6 +75,36 @@ Total 222.50
       { name: 'มามาต้มยำกุ้งข้น', price: 7, type: 'ingredients' },
       { name: 'เบทาโกรหมูบะช่อ', price: 20.5, type: 'week1' },
       { name: 'ถุงขยะ', price: 30, type: 'household' }
+    ])
+  })
+
+  it('parses Go Wholesale multi-line barcode/weight receipts with missing closing parens', () => {
+    const sample = `
+Tel 02-0788003
+วันที่ 19-12-2026 เวลา 20:08
+หอมมะลิใหม่หงษ์ทอง5กก
+(8850443200051)N (1 * 239.00) 239.
+มะนาวแป้น แพ็ค10ลูก
+(2000100081143)N (1 * 45.00) 45.00
+คอหมูย่าง กก.ละ
+(210379000138750005104)N
+(0.510 * 272.00 13875
+กะหล่ำปลี กก.ละ
+(215236000016500006582)N
+16.50 ต อ
+Total 1,054
+WAST 000522440XXXXXX5436L 1054.00
+`
+    const res = parseReceipt(sample)
+    expect(res.store).toBe('gowholesale')
+    expect(res.date).toBe('2026-12-19')
+    expect(res.week).toBe('week3')
+    expect(res.printedTotal).toBe(1054)
+    expect(res.items).toEqual([
+      { name: 'หอมมะลิใหม่หงษ์ทอง5กก', price: 239, type: 'ingredients' },
+      { name: 'มะนาวแป้น แพ็ค10ลูก', price: 45, type: 'ingredients' },
+      { name: 'คอหมูย่าง กก.ละ', price: 138.72, type: 'week3' },
+      { name: 'กะหล่ำปลี กก.ละ', price: 16.5, type: 'week3' }
     ])
   })
 })

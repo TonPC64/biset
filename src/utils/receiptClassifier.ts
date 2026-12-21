@@ -4,8 +4,11 @@ const STORE_RULES: Array<{ key: string; pattern: RegExp }> = [
   { key: 'topsonline', pattern: /tops\s*online|www\.tops\.co\.th/i },
   { key: 'bigconline', pattern: /big\s*c\s*online/i },
   { key: 'lotusonline', pattern: /lotus['’]?s?\s*online/i },
-  { key: 'gowholesale', pattern: /go\s*wholesale|central\s*food\s*wholesale/i },
-  { key: 'tops', pattern: /\btops\b|ท็อปส์/i },
+  {
+    key: 'gowholesale',
+    pattern: /go\s*wholesale|central\s*food\s*wholesale|02[-\s]*078\s*8003/i
+  },
+  { key: 'tops', pattern: /\btops\b|ท็อปส์|02[-\s]*958\s*0885/i },
   { key: 'bigc', pattern: /big\s*c|บิ๊กซี/i },
   { key: 'lotus', pattern: /lotus['’]?s?|โลตัส/i },
   { key: 'ikea', pattern: /\bikea\b|ikano\s*\(thailand\)|อิเกีย/i },
@@ -23,7 +26,10 @@ const STORE_RULES: Array<{ key: string; pattern: RegExp }> = [
 ]
 
 const DATE_RE = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/g
-const TOTAL_RE = /(?:^|\s)(?:grand\s*)?(?:total|รวม(?:ทั้งสิ้น|เงิน|สุทธิ)?)\s*[:.]?\s*(\d{1,3}(?:,\d{3})*(?:[.,]\d{2}))/im
+// Match integers with optional thousands separators (1,054 or 1,054.00) or plain decimal (621.50).
+// Avoid treating a thousands comma in "1,054" as a decimal point ("1.05").
+const TOTAL_RE =
+  /(?:^|\s)(?:grand\s*)?(?:total|รวม(?:ทั้งสิ้น|เงิน|สุทธิ)?)\s*[:.]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+(?:\.\d{2})?)(?=\s|$)/im
 
 const CATEGORY_RULES: Array<{ type: string; pattern: RegExp }> = [
   // Frozen takes priority over meat/fruit keywords (e.g. "FZ สตรอว์เบอร์รี", "FZ ขาหมูเยอรมัน")
@@ -62,7 +68,7 @@ const CATEGORY_RULES: Array<{ type: string; pattern: RegExp }> = [
   {
     type: 'weekly',
     pattern:
-      /หมู|ไก่|เนื้อ|สเต๊ก|วากิว|ปลา(?:อินทรี|ทู|แซลมอน|กะพง|ดอลลี่|นิล|ทับทิม)|กุ้ง|หมึก|ปู\b|หอย|ผัก|กะหล่ำ|คะน้า|กวางตุ้ง|บุ้ง|ใบโหระพา|โหระพา|กะเพรา|สะระแหน่|ผักชี|ต้นหอม|มะเขือเทศ|แตงกวา|แครอท|บรอกโคลี|ถั่วงอก|ข้าวโพดอ่อน|เห็ด|เต้าหู้|บะหมี่|ยากิโซบะ|เส้น|ออมุก|ลูกชิ้น|ไส้กรอก|แฮม|เบคอน|pork|chicken|beef|steak|fish|salmon|shrimp|squid|mussel|clam|tofu|mushroom|noodle|soba|vegetable|herb|basil|tomato|cabbage/i
+      /หมู|ตอหมุ|คอหมู|ไก่|กไก|อกไก|เนื้อ|สเต๊ก|สเด็ก|วากิว|ปลา(?:อินทรี|ทู|แซลมอน|กะพง|ดอลลี่|นิล|ทับทิม)|กุ้ง|หมึก|ปู\b|หอย|ผัก|กะหล่ำ|กะหลํา|คะน้า|กวางตุ้ง|บุ้ง|ใบโหระพา|โหระพา|กะเพรา|สะระแหน่|ผักชี|ต้นหอม|มะเขือเทศ|แตงกวา|แครอท|บรอกโคลี|ถั่วงอก|ข้าวโพดอ่อน|เห็ด|เต้าหู้|บะหมี่|ยากิโซบะ|เส้น|ออมุก|ลูกชิ้น|ไส้กรอก|แฮม|เบคอน|pork|chicken|beef|steak|fish|salmon|shrimp|squid|mussel|clam|tofu|mushroom|noodle|soba|vegetable|herb|basil|tomato|cabbage/i
   }
 ]
 
@@ -119,7 +125,7 @@ export function detectPrintedTotal(ocrText: string): number | null {
     if (/sub\s*total|ยอดย่อย/i.test(line)) continue
     const m = line.match(TOTAL_RE)
     if (m) {
-      const value = parseFloat(m[1].replace(/,(\d{2})$/, '.$1').replace(/,/g, ''))
+      const value = parseFloat(m[1].replace(/,/g, ''))
       if (Number.isFinite(value) && value > 0) candidate = value
     }
   }

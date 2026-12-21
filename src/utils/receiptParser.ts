@@ -18,9 +18,9 @@ export interface ParsedReceipt {
 
 const SKIP_PATTERNS = [
   /\bTotal\b/i,
-  /Sub\s*Total/i,
+  /Sub\s*Total|SUB\s*TO/i,
   /\bVat\b|VATABLE|VAT INCLUDED/i,
-  /MAST\s/i,
+  /\b[MW]AST\b|0{3,}5224/i,
   /Mastercard/i,
   /Credit\/Debit/i,
   /BAY\s*-/i,
@@ -29,13 +29,14 @@ const SKIP_PATTERNS = [
   /Rcpt\s/i,
   /\bTP\s+\d/i,
   /POS PERMIT/i,
-  /POS ID/i,
-  /TAX INVOICE|TAX ID/i,
-  /Tel\./i,
+  /POS ID|POS\s*\d/i,
+  /TAX INVOICE|TAX ID|OICE\(ABB\)/i,
+  /Tel\.|\bTel\s*\d/i,
   /\*{3,}/,
   /#Every/i,
   /Version/i,
-  /\bDate\b|วันที่/i,
+  /\bDate\b|วันที่|วันท\b/i,
+  /เวลา\s*\d{1,2}:\d{2}/,
   /Store Code|StoreNo/i,
   /Transaction/i,
   /\bType\b/i,
@@ -44,29 +45,39 @@ const SKIP_PATTERNS = [
   /Slip:/i,
   /PID:/i,
   /Staff:/i,
-  /Till no\./i,
+  /Till no/i,
   /Sale Subtotal/i,
   /Rounding/i,
   /Payment/i,
   /Amount:/i,
   /ขอบคุณ/i,
-  /Cashier:/i,
-  /Cashier ID/i,
+  /Cashier/i,
   /^ลูกค้า/i,
   /^คะแนน/i,
   /^ประหยัดวันนี้/i,
-  /^เลขที่ใบเสร็จ/i,
+  /^เลขที่ใบเสร็จ|^ขทเบเสริจ/i,
   /^เลขสมาชิก/i,
   /^The\s*1/i,
   /^ตรวจแล้ว/i,
   /^ทอน\b/i,
+  /ม[ูุ]?ลค่าสินค้ารวม/i,
   /^Normal Sales/i,
+  /Paint\s*100|Point\s*=\s*100/i,
+  /เครื่องดื่มแอลกอฮอล์|สูตรต่อเนื่อง|โปรโมชั่?น|คูปอง/i,
   /^RECEIPT/i,
   /\/PCS/i,
   /\/หน่วย/i,
   /\/กก/i, // unit-price lines e.g. "2.000g 38.00/PCS"
   /^[\s/|\\]+กก\s/ // stray "/ กก   39.25" unit lines
 ]
+
+// Matches Go Wholesale barcode/weight line, e.g. "(2000100081143)N (1 * 45.00)  45.00"
+// or "(0.510 * 272.00)  138.75" (OCR may read "*" as °, ", or x)
+const BARCODE_LINE_RE = /^\s*\S{0,8}\s*\(\s*\d[\d\s]{7,22}\s*\)\s*[NPTVAผพ]?/
+const QTY_TIMES_PRICE_RE = /\(\s*(\d+(?:\.\d+)?)\s*[*x×°"']\s*(\d+(?:\.\d{2})?)\s*\)?/
+const HAS_LONG_DIGITS = /\d{9,}/
+// Matches a decimal price anywhere near the end of a barcode/weight line (tolerating trailing OCR junk)
+const TRAILING_DECIMAL_RE = /(\d{1,5})[.,](\d{2})\b/g
 
 // Price as Tesseract reads it: "75.00", or "75 00" (lost decimal point), "31.0C" (dot-matrix 0 read as C/O),
 // optionally followed by the N/P/T/V/A tax flag and stray OCR junk
@@ -76,6 +87,49 @@ const PRICE = String.raw`(\d{1,6})[.,\s]([\dCcOo]{2})\s*[NPTVA]?[\s!|.,:;'"]*`
 // Requires at least one Thai character in the name part to filter garbage
 const INLINE_ITEM_RE = new RegExp(String.raw`^(.+?)\s+${PRICE}$`)
 const PRICE_ONLY_RE = new RegExp(String.raw`^${PRICE}$`)
+
+function extractBarcodeLinePrice(line: string): number | null {
+  const qm = line.match(QTY_TIMES_PRICE_RE)
+  // 1. Prefer an explicit decimal price printed strictly AFTER the "(qty * unit)" expression
+  const searchArea = qm
+    ? line.slice((qm.index ?? 0) + qm[0].length)
+    : line.includes(')')
+      ? line.slice(line.lastIndexOf(')') + 1)
+      : line
+  const matches = [...searchArea.matchAll(TRAILING_DECIMAL_RE)]
+  if (matches.length > 0) {
+    const last = matches[matches.length - 1]
+    const v = parseFloat(`${last[1]}.${last[2]}`)
+    if (Number.isFinite(v) && v > 0 && v < 100_000) return v
+  }
+  // 2. Fall back to computing qty * unitPrice from "(0.510 * 272.00)" when the right column is missing/garbled
+  if (qm) {
+    const qty = parseFloat(qm[1])
+    const unit = parseFloat(qm[2])
+    const computed = Math.round(qty * unit * 100) / 100
+    if (Number.isFinite(computed) && computed > 0 && computed < 100_000) return computed
+  }
+  // 3. Handle trailing "59." or "239." (missing 00 after dot)
+  const intDot = searchArea.match(/(\d{1,5})\.(?:\s|$)/)
+  if (intDot) {
+    const v = parseFloat(intDot[1])
+    if (Number.isFinite(v) && v > 0) return v
+  }
+  return null
+}
+
+function isBarcodeOrMetaNoise(line: string): boolean {
+  return BARCODE_LINE_RE.test(line) || QTY_TIMES_PRICE_RE.test(line) || HAS_LONG_DIGITS.test(line)
+}
+
+function cleanProductName(raw: string): string {
+  // Strip leading OCR junk / stray single Thai/Latin characters before item name
+  return raw
+    .replace(/^[\s$#/\\|"'.,;:!?*()\-–—]+/, '')
+    .replace(/^(?:ลด[_ ]?)/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
 
 function toPrice(int: string, frac: string): number {
   return parseFloat(`${int}.${frac.replace(/[CcOo]/g, '0')}`)
@@ -190,6 +244,18 @@ export function parseReceiptLines(ocrText: string): ScannedItem[] {
       continue
     }
 
+    // Go Wholesale barcode / qty*unit line: keep previous currentName and attach the extracted price
+    if (isBarcodeOrMetaNoise(line)) {
+      if (currentName !== null) {
+        const bp = extractBarcodeLinePrice(line)
+        if (bp !== null) {
+          currentPrice = bp
+          awaitingDiscount = true
+        }
+      }
+      continue
+    }
+
     // Inline item: "ชื่อสินค้า   99.00" (name + price on same line, must contain Thai)
     const inlineItem = line.match(INLINE_ITEM_RE)
     if (inlineItem && HAS_THAI.test(inlineItem[1])) {
@@ -204,7 +270,7 @@ export function parseReceiptLines(ocrText: string): ScannedItem[] {
       continue
     }
 
-    // Standalone price only (multi-line format)
+    // Standalone price only (multi-line format — also allow trailing OCR junk after price)
     if (isStandalonePriceOnly(line)) {
       if (currentName !== null) {
         const m = line.trim().match(PRICE_ONLY_RE)!
@@ -214,11 +280,24 @@ export function parseReceiptLines(ocrText: string): ScannedItem[] {
       continue
     }
 
-    // Name-only line — flush previous, start new
-    flush()
-    const name = cleanName(stripQtyPrefix(line))
-    if (name.length >= 2) {
-      currentName = name
+    // Standalone price line with trailing junk, e.g. "16.50        ต อ"
+    if (currentName !== null && currentPrice === null) {
+      const loose = line.match(/^\s*[*|•"'`]*\s*(\d{1,5})[.,](\d{2})(?:\s|$)/)
+      if (loose) {
+        const price = parseFloat(`${loose[1]}.${loose[2]}`)
+        if (price > 0) {
+          currentPrice = price
+          awaitingDiscount = true
+          continue
+        }
+      }
+    }
+
+    // Name-only line — flush previous, start new (skip pure punctuation / single-char OCR noise)
+    const cleaned = cleanProductName(cleanName(stripQtyPrefix(line)))
+    if (cleaned.length >= 3 && (HAS_THAI.test(cleaned) || /[A-Za-z]{3,}/.test(cleaned))) {
+      flush()
+      currentName = cleaned
     }
   }
 
