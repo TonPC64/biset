@@ -1,0 +1,530 @@
+<template>
+  <div>
+    <div class="glass flex items-center gap-3 mb-4 px-4 py-3 rounded-[24px] max-w-[720px] mx-auto">
+      <router-link to="/" class="gbtn dim gap-1">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          class="h-4 w-4"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+        >
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M10 19l-7-7m0 0l7-7m-7 7h18"
+          />
+        </svg>
+        Back
+      </router-link>
+      <h1 class="text-xl font-bold flex-1" style="color: var(--ink)">Scan Receipt</h1>
+      <!-- Gemini key settings toggle -->
+      <button
+        class="gbtn dim"
+        style="padding: 7px 14px; font-size: 12px"
+        @click="showKeyInput = !showKeyInput"
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          class="h-4 w-4"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+        >
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+          />
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
+          />
+        </svg>
+        AI Key
+      </button>
+    </div>
+
+    <div class="max-w-[720px] mx-auto">
+      <!-- Gemini API key input -->
+      <div v-if="showKeyInput" class="mb-4 flex gap-2 items-center">
+        <input
+          v-model="geminiKeyDraft"
+          type="password"
+          placeholder="Gemini API key (stored locally)"
+          class="gfield flex-1"
+        />
+        <button class="gbtn accent" @click="saveKey">Save</button>
+        <button v-if="geminiKey" class="gbtn danger" @click="clearKey">Clear</button>
+      </div>
+      <div v-if="geminiKey && !showKeyInput" class="mb-3 text-xs" style="color: var(--success)">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          class="h-4 w-4 inline mr-1"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+        >
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M5 13l4 4L19 7"
+          /></svg
+        >Gemini AI key set — using {{ geminiModel }}
+      </div>
+      <div v-if="!geminiKey && !showKeyInput" class="mb-3 text-xs" style="color: var(--ink-faint)">
+        No AI key — using Tesseract OCR. Tap AI Key to add a Gemini key for better results ({{
+          geminiModel
+        }}).
+      </div>
+
+      <!-- Error alert -->
+      <div
+        v-if="errorMsg"
+        class="glass mb-4"
+        style="border-radius: 18px; padding: 12px 18px; color: var(--danger); font-weight: 600"
+      >
+        <span>{{ errorMsg }}</span>
+      </div>
+
+      <!-- Step 1 + 2: Upload & Crop -->
+      <div v-if="!ocrDone" class="mb-4">
+        <CroppedImage
+          :imageSrc="imageSrc"
+          @imageChange="onImageChange"
+          @heicError="errorMsg = $event"
+        />
+
+        <!-- OCR / Gemini button + progress -->
+        <div v-if="imageSrc" class="mt-4">
+          <div v-if="ocrProgress > 0 && ocrProgress < 1" class="mb-2">
+            <p class="text-sm mb-1" style="color: var(--ink-dim)">
+              Recognising text {{ Math.round(ocrProgress * 100) }}%
+              <span v-if="ocrProgress < 0.1" class="text-xs"
+                >(First run downloads ~15 MB, cached after)</span
+              >
+            </p>
+            <progress class="progress progress-info w-full" :value="ocrProgress" max="1"></progress>
+          </div>
+          <button class="gbtn accent w-full" :disabled="ocrRunning" @click="runOCR">
+            {{
+              ocrRunning
+                ? geminiKey
+                  ? `Reading with ${geminiModel}…`
+                  : 'Running OCR...'
+                : geminiKey
+                  ? `Read Receipt (${geminiModel})`
+                  : 'Run OCR (Thai + English)'
+            }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Step 3: Review table -->
+      <div v-if="ocrDone">
+        <div
+          v-if="reviewRows.length === 0"
+          class="glass mb-4"
+          style="border-radius: 18px; padding: 12px 18px; color: var(--ink-dim); font-weight: 600"
+        >
+          <span>No items parsed. Add rows manually below.</span>
+        </div>
+
+        <div class="glass rounded-[28px] overflow-hidden mb-4">
+          <table class="table w-full">
+            <thead>
+              <tr
+                style="
+                  background: rgba(255, 255, 255, 0.4);
+                  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+                "
+              >
+                <th>Name</th>
+                <th class="hidden md:table-cell text-right w-28">Price (฿)</th>
+                <th class="hidden md:table-cell w-40">Type</th>
+                <th class="text-center w-10">
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    class="h-4 w-4 mx-auto"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                  >
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6l-1 14H6L5 6" />
+                    <path d="M10 11v6" />
+                    <path d="M14 11v6" />
+                    <path d="M9 6V4h6v2" />
+                  </svg>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in reviewRows"
+                :key="row.id"
+                class="hover:bg-white/30 transition-colors"
+                style="border-bottom: 1px solid rgba(0, 0, 0, 0.04)"
+              >
+                <td>
+                  <div class="relative mb-1">
+                    <input
+                      :ref="`name_${row.id}`"
+                      v-model="row.name"
+                      :name="`item_name_${row.id}`"
+                      type="text"
+                      placeholder="Item name"
+                      aria-label="Item name"
+                      class="gfield w-full"
+                      style="padding: 7px 32px 7px 12px; font-size: 13px"
+                    />
+                    <button
+                      v-if="row.name"
+                      type="button"
+                      aria-label="Clear item name"
+                      class="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded-full opacity-50 hover:opacity-100 transition-opacity"
+                      @click="clearName(row)"
+                    >
+                      <XMarkIcon class="w-4 h-4" />
+                    </button>
+                  </div>
+                  <!-- mobile: price + type full width, 50/50 -->
+                  <div class="flex gap-2 md:hidden">
+                    <input
+                      v-model.number="row.price"
+                      :name="`item_price_${row.id}`"
+                      aria-label="Price"
+                      type="text"
+                      inputmode="decimal"
+                      class="gfield flex-1 text-right"
+                      style="padding: 6px 10px; font-size: 12px"
+                      placeholder="฿"
+                    />
+                    <div class="sel-wrap flex-1">
+                      <select
+                        v-model="row.type"
+                        :name="`item_type_${row.id}`"
+                        aria-label="Type"
+                        class="gfield"
+                        style="padding: 6px 10px; font-size: 12px"
+                      >
+                        <option :value="null" disabled>Type</option>
+                        <option v-for="t in types" :key="t.value" :value="t.value">
+                          {{ t.text }}
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+                </td>
+                <td class="hidden md:table-cell">
+                  <input
+                    v-model.number="row.price"
+                    :name="`item_price_${row.id}_md`"
+                    aria-label="Price"
+                    type="text"
+                    inputmode="decimal"
+                    class="gfield w-full text-right"
+                    style="padding: 7px 12px; font-size: 13px"
+                  />
+                </td>
+                <td class="hidden md:table-cell">
+                  <div class="sel-wrap w-40">
+                    <select
+                      v-model="row.type"
+                      :name="`item_type_${row.id}_md`"
+                      aria-label="Type"
+                      class="gfield"
+                      style="padding: 7px 12px; font-size: 13px"
+                    >
+                      <option :value="null" disabled>Select type</option>
+                      <option v-for="t in types" :key="t.value" :value="t.value">
+                        {{ t.text }}
+                      </option>
+                    </select>
+                  </div>
+                </td>
+                <td class="text-center align-middle">
+                  <button
+                    type="button"
+                    class="gbtn icon-only sm danger"
+                    aria-label="Remove item"
+                    @click="removeRow(row.id)"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      class="h-4 w-4"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
+                      <polyline points="3 6 5 6 21 6" />
+                      <path d="M19 6l-1 14H6L5 6" />
+                      <path d="M10 11v6" />
+                      <path d="M14 11v6" />
+                      <path d="M9 6V4h6v2" />
+                    </svg>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="flex justify-between items-center mb-4 px-1">
+          <button class="gbtn dim" @click="addRow">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M12 4v16m8-8H4"
+              />
+            </svg>
+            Add row
+          </button>
+          <span class="font-bold" style="color: var(--ink)">Total: {{ formatPrice(total) }}</span>
+        </div>
+
+        <div class="flex gap-3">
+          <button class="gbtn dim flex-1" @click="resetScan">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+              />
+            </svg>
+            Scan again
+          </button>
+          <button class="gbtn accent flex-1" @click="confirmItems">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M5 13l4 4L19 7"
+              />
+            </svg>
+            Add to List
+          </button>
+        </div>
+      </div>
+    </div>
+    <!-- /max-w content wrapper -->
+
+    <!-- Jump to bottom / top FAB (review step) -->
+    <button
+      v-if="imageSrc"
+      class="gbtn icon-only"
+      style="position: fixed; right: 20px; bottom: 24px; z-index: 50; width: 52px; height: 52px"
+      @click="jumpBottom"
+      aria-label="Jump to bottom"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        class="h-6 w-6"
+        fill="none"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+      >
+        <path
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="2"
+          d="M19 14l-7 7m0 0l-7-7m7 7V3"
+        />
+      </svg>
+    </button>
+  </div>
+</template>
+
+<script lang="ts">
+import { defineComponent } from 'vue'
+import { useRouter } from 'vue-router'
+import Tesseract from 'tesseract.js'
+import { XMarkIcon } from '@heroicons/vue/24/outline'
+import CroppedImage from '@/components/CroppedImage.vue'
+import { parseReceiptLines, type ScannedItem } from '@/utils/receiptParser'
+import { TYPES } from '@/utils/options'
+import {
+  geminiScanReceipt,
+  getStoredGeminiKey,
+  saveGeminiKey,
+  GEMINI_KEY_STORAGE,
+  GEMINI_MODEL
+} from '@/utils/geminiOcr'
+
+interface ReviewRow {
+  id: number
+  name: string
+  price: number
+  type: string | null
+}
+
+export default defineComponent({
+  name: 'ScanView',
+  components: { CroppedImage, XMarkIcon },
+  setup() {
+    return { router: useRouter() }
+  },
+  data() {
+    return {
+      imageSrc: '' as string,
+      ocrRunning: false,
+      ocrProgress: 0,
+      ocrDone: false,
+      reviewRows: [] as ReviewRow[],
+      detectedDate: null as string | null,
+      detectedStore: null as string | null,
+      errorMsg: '' as string,
+      nextRowId: 0,
+      showKeyInput: false,
+      geminiKey: getStoredGeminiKey(),
+      geminiKeyDraft: getStoredGeminiKey(),
+      geminiModel: GEMINI_MODEL,
+      types: TYPES
+    }
+  },
+  computed: {
+    total(): number {
+      return this.reviewRows.reduce((sum, r) => sum + (r.price || 0), 0)
+    }
+  },
+  methods: {
+    saveKey() {
+      saveGeminiKey(this.geminiKeyDraft)
+      this.geminiKey = this.geminiKeyDraft.trim()
+      this.showKeyInput = false
+    },
+    clearKey() {
+      localStorage.removeItem(GEMINI_KEY_STORAGE)
+      this.geminiKey = ''
+      this.geminiKeyDraft = ''
+      this.showKeyInput = false
+    },
+    onImageChange(src: string) {
+      this.imageSrc = src
+      this.ocrDone = false
+      this.ocrProgress = 0
+      this.errorMsg = ''
+    },
+    async runOCR() {
+      if (!this.imageSrc) return
+      this.ocrRunning = true
+      this.ocrProgress = 0
+      this.errorMsg = ''
+      try {
+        let parsed: ScannedItem[]
+        this.detectedDate = null
+        this.detectedStore = null
+
+        if (this.geminiKey) {
+          // Gemini path — fast, accurate, extracts date, store, and item categories (including week1–week5)
+          const scanned = await geminiScanReceipt(this.imageSrc)
+          parsed = scanned.items
+          this.detectedDate = scanned.date
+          this.detectedStore = scanned.store
+        } else {
+          // Tesseract fallback
+          const { data } = await Tesseract.recognize(this.imageSrc, 'tha+eng', {
+            logger: (m) => {
+              if (m.status === 'recognizing text') this.ocrProgress = m.progress
+            }
+          })
+          if (!data.text.trim()) {
+            this.errorMsg = 'No text detected. Try cropping closer to the receipt.'
+            this.ocrDone = true
+            this.reviewRows = []
+            return
+          }
+          parsed = parseReceiptLines(data.text)
+        }
+
+        this.reviewRows = parsed.map((item) => ({
+          id: this.nextRowId++,
+          name: item.name,
+          price: item.price,
+          type: item.type ?? null
+        }))
+        this.ocrDone = true
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message === 'NO_KEY') {
+          this.errorMsg = 'No Gemini API key. Tap AI Key to add one, or use Tesseract OCR.'
+        } else {
+          this.errorMsg = err instanceof Error ? err.message : 'OCR failed'
+        }
+      } finally {
+        this.ocrRunning = false
+      }
+    },
+    clearName(row: ReviewRow) {
+      row.name = ''
+      // refs inside v-for are arrays in Vue 3
+      const el = this.$refs[`name_${row.id}`] as HTMLInputElement | HTMLInputElement[] | undefined
+      ;(Array.isArray(el) ? el[0] : el)?.focus()
+    },
+    removeRow(id: number) {
+      this.reviewRows = this.reviewRows.filter((r) => r.id !== id)
+    },
+    addRow() {
+      this.reviewRows.push({ id: this.nextRowId++, name: '', price: 0, type: null })
+    },
+    resetScan() {
+      this.imageSrc = ''
+      this.ocrDone = false
+      this.ocrProgress = 0
+      this.reviewRows = []
+      this.detectedDate = null
+      this.detectedStore = null
+      this.errorMsg = ''
+    },
+    jumpBottom() {
+      window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' })
+    },
+    formatPrice(p: number): string {
+      return p.toLocaleString('th-TH', { minimumFractionDigits: 2 })
+    },
+    confirmItems() {
+      const scannedItems = this.reviewRows
+        .filter((r) => r.name.trim() && r.price !== null && r.price !== undefined)
+        .map((r) => ({ name: r.name.trim(), type: r.type, price: r.price }))
+      if (scannedItems.length === 0) {
+        this.errorMsg = 'No valid items to add. Fill in at least one name and price.'
+        return
+      }
+      this.router.push({
+        path: '/',
+        state: {
+          scannedItems,
+          scannedDate: this.detectedDate,
+          scannedStore: this.detectedStore
+        }
+      })
+    }
+  }
+})
+</script>
