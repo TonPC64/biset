@@ -75,6 +75,8 @@ const SKIP_PATTERNS = [
 // or "(0.510 * 272.00)  138.75" (OCR may read "*" as °, ", or x)
 const BARCODE_LINE_RE = /^\s*\S{0,8}\s*\(\s*\d[\d\s]{7,22}\s*\)\s*[NPTVAผพ]?/
 const QTY_TIMES_PRICE_RE = /\(\s*(\d+(?:\.\d+)?)\s*[*x×°"']\s*(\d+(?:\.\d{2})?)\s*\)?/
+// Also catch garbled weight lines like "(0.658 ° ชา 0" so they never overwrite the item name above
+const WEIGHT_LINE_PREFIX_RE = /^\s*\(\s*\d+\.\d{2,3}\s*[*x×°"']/
 const HAS_LONG_DIGITS = /\d{9,}/
 // Matches a decimal price anywhere near the end of a barcode/weight line (tolerating trailing OCR junk)
 const TRAILING_DECIMAL_RE = /(\d{1,5})[.,](\d{2})\b/g
@@ -119,14 +121,22 @@ function extractBarcodeLinePrice(line: string): number | null {
 }
 
 function isBarcodeOrMetaNoise(line: string): boolean {
-  return BARCODE_LINE_RE.test(line) || QTY_TIMES_PRICE_RE.test(line) || HAS_LONG_DIGITS.test(line)
+  return (
+    BARCODE_LINE_RE.test(line) ||
+    QTY_TIMES_PRICE_RE.test(line) ||
+    WEIGHT_LINE_PREFIX_RE.test(line) ||
+    HAS_LONG_DIGITS.test(line)
+  )
 }
 
 function cleanProductName(raw: string): string {
-  // Strip leading OCR junk / stray single Thai/Latin characters before item name
+  // Strip leading OCR junk / "ลด" prefix and stray trailing price/paren artifacts
   return raw
-    .replace(/^[\s$#/\\|"'.,;:!?*()\-–—]+/, '')
-    .replace(/^(?:ลด[_ ]?)/, '')
+    .replace(/^[\s$#/\\|"'.,;:!?*()\-–—%]+/, '')
+    .replace(/^(?:ลด[_ ]+)/, '')
+    .replace(/\s+\d+\.\d{2}(?:\s+.*)?$/, '')
+    .replace(/\s+\(\s*\d*$/, '')
+    .replace(/\s+(?:00|[|\\/]+)$/, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -260,7 +270,7 @@ export function parseReceiptLines(ocrText: string): ScannedItem[] {
     const inlineItem = line.match(INLINE_ITEM_RE)
     if (inlineItem && HAS_THAI.test(inlineItem[1])) {
       flush()
-      const name = cleanName(stripQtyPrefix(inlineItem[1]))
+      const name = cleanProductName(cleanName(stripQtyPrefix(inlineItem[1])))
       const price = toPrice(inlineItem[2], inlineItem[3])
       if (name.length >= 2 && price > 0) {
         currentName = name

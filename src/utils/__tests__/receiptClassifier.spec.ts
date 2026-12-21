@@ -107,4 +107,22 @@ WAST 000522440XXXXXX5436L 1054.00
       { name: 'กะหล่ำปลี กก.ละ', price: 16.5, type: 'week3' }
     ])
   })
+
+  it('cleans noisy prefixes/suffixes and preserves name when weight line is garbled', () => {
+    const sample = `
+วันที่ 19-12-2026
+ลด ปลาคทินทรีตัดชิ้น6 209.50
+FZ สตรคว์เบอร์รี 9.00 Sold 59.00
+%. ผักชีฝรั่ง แพ็คละ 00 19.00
+กะหล่ำปลี กก.ละ
+(0.658 ° ชา 0
+16.50
+`
+    expect(parseReceipt(sample).items).toEqual([
+      { name: 'ปลาคทินทรีตัดชิ้น6', price: 209.5, type: 'week3' },
+      { name: 'FZ สตรคว์เบอร์รี', price: 59, type: 'frozen' },
+      { name: 'ผักชีฝรั่ง แพ็คละ', price: 19, type: 'week3' },
+      { name: 'กะหล่ำปลี กก.ละ', price: 16.5, type: 'week3' }
+    ])
+  })
 })
