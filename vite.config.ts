@@ -29,8 +29,8 @@ export default defineConfig({
       registerType: 'prompt',
       includeAssets: ['favicon.ico', 'apple-touch-icon.png'],
       workbox: {
-        // HEIC decoder is fetched on demand; don't make every install download 1.4 MB
-        globIgnores: ['**/libheif-*.wasm'],
+        // On-demand WASM decoders: don't make every PWA install download them upfront
+        globIgnores: ['**/libheif-*.wasm', '**/ort-wasm-*.wasm'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024
       },
       manifest: {

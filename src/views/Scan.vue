@@ -78,9 +78,8 @@
         >Gemini AI key set — using {{ geminiModel }}
       </div>
       <div v-if="!geminiKey && !showKeyInput" class="mb-3 text-xs" style="color: var(--ink-faint)">
-        No AI key — using Tesseract OCR. Tap AI Key to add a Gemini key for better results ({{
-          geminiModel
-        }}).
+        No AI key — using local <strong>PaddleOCR (PP-OCRv5 Thai)</strong>. Tap AI Key to add a
+        Gemini key for even better accuracy ({{ geminiModel }}).
       </div>
 
       <!-- Error alert -->
@@ -104,9 +103,9 @@
         <div v-if="imageSrc" class="mt-4">
           <div v-if="ocrProgress > 0 && ocrProgress < 1" class="mb-2">
             <p class="text-sm mb-1" style="color: var(--ink-dim)">
-              Recognising text {{ Math.round(ocrProgress * 100) }}%
-              <span v-if="ocrProgress < 0.1" class="text-xs"
-                >(First run downloads ~15 MB, cached after)</span
+              {{ ocrStatusLabel || `Recognising text ${Math.round(ocrProgress * 100)}%` }}
+              <span v-if="ocrProgress < 0.7" class="text-xs"
+                >(First run downloads ~12 MB, cached offline)</span
               >
             </p>
             <progress class="progress progress-info w-full" :value="ocrProgress" max="1"></progress>
@@ -116,10 +115,10 @@
               ocrRunning
                 ? geminiKey
                   ? `Reading with ${geminiModel}…`
-                  : 'Running OCR...'
+                  : ocrStatusLabel || 'Reading receipt…'
                 : geminiKey
                   ? `Read Receipt (${geminiModel})`
-                  : 'Run OCR (Thai + English)'
+                  : 'Run Local OCR (PP-OCRv5 Thai)'
             }}
           </button>
         </div>
@@ -275,6 +274,27 @@
           </table>
         </div>
 
+        <div v-if="ocrDone && (usedEngine || detectedDate || detectedStore || totalNote)" class="mb-3 px-1">
+          <div class="flex flex-wrap items-center gap-2 text-xs" style="color: var(--ink-dim)">
+            <span v-if="usedEngine" class="badge badge-sm badge-ghost">
+              {{ usedEngine }}
+            </span>
+            <span v-if="detectedStore" class="badge badge-sm badge-ghost">
+              Store: {{ detectedStoreLabel }}
+            </span>
+            <span v-if="detectedDate" class="badge badge-sm badge-ghost">
+              Date: {{ detectedDate }}
+            </span>
+            <span
+              v-if="totalNote"
+              class="badge badge-sm"
+              :class="totalMatches === false ? 'badge-warning' : 'badge-success'"
+            >
+              {{ totalNote }}
+            </span>
+          </div>
+        </div>
+
         <div class="flex justify-between items-center mb-4 px-1">
           <button class="gbtn dim" @click="addRow">
             <svg
@@ -368,8 +388,10 @@ import { useRouter } from 'vue-router'
 import Tesseract from 'tesseract.js'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import CroppedImage from '@/components/CroppedImage.vue'
-import { parseReceiptLines, type ScannedItem } from '@/utils/receiptParser'
-import { TYPES } from '@/utils/options'
+import { parseReceipt, type ScannedItem } from '@/utils/receiptParser'
+import { preprocessForOcr } from '@/utils/ocrPreprocess'
+import { paddleOcrReceipt } from '@/utils/paddleOcr'
+import { findOptionText, STORES, TYPES } from '@/utils/options'
 import {
   geminiScanReceipt,
   getStoredGeminiKey,
@@ -396,10 +418,14 @@ export default defineComponent({
       imageSrc: '' as string,
       ocrRunning: false,
       ocrProgress: 0,
+      ocrStatusLabel: '',
       ocrDone: false,
+      usedEngine: '',
       reviewRows: [] as ReviewRow[],
       detectedDate: null as string | null,
       detectedStore: null as string | null,
+      printedTotal: null as number | null,
+      totalMatches: null as boolean | null,
       errorMsg: '' as string,
       nextRowId: 0,
       showKeyInput: false,
@@ -412,6 +438,15 @@ export default defineComponent({
   computed: {
     total(): number {
       return this.reviewRows.reduce((sum, r) => sum + (r.price || 0), 0)
+    },
+    detectedStoreLabel(): string {
+      return this.detectedStore ? findOptionText(this.detectedStore, STORES) || this.detectedStore : ''
+    },
+    totalNote(): string {
+      if (this.printedTotal === null) return ''
+      return this.totalMatches
+        ? `Total matches receipt (฿${this.formatPrice(this.printedTotal)})`
+        : `Receipt total: ฿${this.formatPrice(this.printedTotal)} — check items`
     }
   },
   methods: {
@@ -441,6 +476,10 @@ export default defineComponent({
         let parsed: ScannedItem[]
         this.detectedDate = null
         this.detectedStore = null
+        this.printedTotal = null
+        this.totalMatches = null
+        this.usedEngine = ''
+        this.ocrStatusLabel = ''
 
         if (this.geminiKey) {
           // Gemini path — fast, accurate, extracts date, store, and item categories (including week1–week5)
@@ -448,20 +487,55 @@ export default defineComponent({
           parsed = scanned.items
           this.detectedDate = scanned.date
           this.detectedStore = scanned.store
+          this.usedEngine = this.geminiModel
         } else {
-          // Tesseract fallback
-          const { data } = await Tesseract.recognize(this.imageSrc, 'tha+eng', {
-            logger: (m) => {
-              if (m.status === 'recognizing text') this.ocrProgress = m.progress
+          // Yield a frame so mobile browsers paint the loading state before heavy OCR work
+          await new Promise<void>((resolve) => {
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => resolve())
+            } else {
+              setTimeout(resolve, 0)
             }
           })
-          if (!data.text.trim()) {
+
+          // Primary local engine: PaddleOCR PP-OCRv5 Thai (WebGPU/WASM, cached offline)
+          // Fallback: Tesseract.js with gentle contrast preprocessing
+          let text = ''
+          try {
+            const res = await paddleOcrReceipt(this.imageSrc, (progress, status) => {
+              this.ocrProgress = progress
+              this.ocrStatusLabel = status
+            })
+            text = res.text
+            this.usedEngine = 'PP-OCRv5 Thai'
+          } catch (paddleErr) {
+            console.warn('PaddleOCR unavailable, falling back to Tesseract:', paddleErr)
+            this.ocrStatusLabel = 'Falling back to Tesseract OCR…'
+            const processedSrc = await preprocessForOcr(this.imageSrc)
+            const { data } = await Tesseract.recognize(processedSrc, 'tha+eng', {
+              logger: (m) => {
+                if (m.status === 'recognizing text') {
+                  this.ocrProgress = m.progress
+                  this.ocrStatusLabel = `Tesseract ${Math.round(m.progress * 100)}%`
+                }
+              }
+            })
+            text = data.text
+            this.usedEngine = 'Tesseract (fallback)'
+          }
+
+          if (!text.trim()) {
             this.errorMsg = 'No text detected. Try cropping closer to the receipt.'
             this.ocrDone = true
             this.reviewRows = []
             return
           }
-          parsed = parseReceiptLines(data.text)
+          const scanned = parseReceipt(text)
+          parsed = scanned.items
+          this.detectedDate = scanned.date
+          this.detectedStore = scanned.store
+          this.printedTotal = scanned.printedTotal
+          this.totalMatches = scanned.totalMatches
         }
 
         this.reviewRows = parsed.map((item) => ({
@@ -497,9 +571,13 @@ export default defineComponent({
       this.imageSrc = ''
       this.ocrDone = false
       this.ocrProgress = 0
+      this.ocrStatusLabel = ''
+      this.usedEngine = ''
       this.reviewRows = []
       this.detectedDate = null
       this.detectedStore = null
+      this.printedTotal = null
+      this.totalMatches = null
       this.errorMsg = ''
     },
     jumpBottom() {
