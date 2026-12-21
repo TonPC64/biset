@@ -1,5 +1,5 @@
 import type { PaddleOcrResult, PaddleOcrService } from 'ppu-paddle-ocr/web'
-import { computeOcrDimensions } from './ocrPreprocess'
+import { preprocessCanvasForNeuralOcr } from './ocrPreprocess'
 
 const CACHE_NAME = 'biset-paddle-ocr-v5-th'
 
@@ -112,6 +112,16 @@ async function getPaddleService(
         detection: detBuf,
         recognition: recBuf,
         charactersDictionary: dictBuf
+      },
+      detection: {
+        maxSideLength: 1600,
+        minimumAreaThreshold: 12,
+        paddingVertical: 0.45
+      },
+      recognition: {
+        // Keep slightly lower-confidence receipt lines (e.g. faint dot-matrix items & prices)
+        minimumConfidence: 0.3,
+        charactersDictionary: []
       }
     })
     await service.initialize()
@@ -125,41 +135,35 @@ async function getPaddleService(
   return servicePromise
 }
 
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    if (/^https?:/i.test(src)) {
-      img.crossOrigin = 'anonymous'
-    }
-    img.onload = () => resolve(img)
-    img.onerror = () => reject(new Error('Failed to load receipt image'))
-    img.src = src
-  })
+const BARCODE_TOKEN_RE = /^\s*\(\s*\d[\d\s]{7,}\)?\s*[NPTVA]?\s*$/i
+const QTY_TOKEN_RE = /^\s*[\d$(]*\s*\d+(?:\.\d+)?\s*[*x×°"']\s*\d+(?:\.\d{2})?\s*\)?\s*$/
+const GARBLED_QTY_TOKEN_RE = /^\s*\(\s*\d+\.\d{2,3}\s+\d+(?:\.\d{2})?\s*\)?\s*$/
+
+function isNoiseToken(text: string): boolean {
+  return (
+    BARCODE_TOKEN_RE.test(text) ||
+    QTY_TOKEN_RE.test(text) ||
+    GARBLED_QTY_TOKEN_RE.test(text)
+  )
 }
 
-async function imageToCanvas(imageSrc: string): Promise<HTMLCanvasElement> {
-  const img = await loadImage(imageSrc)
-  // Keep color RGB (PP-OCRv5 expects natural images) and cap at 4 MP for mobile Safari safety
-  const { width, height } = computeOcrDimensions(img.naturalWidth, img.naturalHeight)
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })
-  if (!ctx) throw new Error('Canvas 2D unavailable')
-  ctx.drawImage(img, 0, 0, width, height)
-  return canvas
-}
-
-/** Format PaddleOCR line-grouped boxes cleanly into newline-separated text lines. */
+/**
+ * Format PaddleOCR line-grouped boxes cleanly into newline-separated text lines.
+ * Strips standalone barcode/qty tokens that share a row with a product name
+ * (e.g. "(2000100079881)N (1*19.00) | ใบกะเพราแดง แพ็คละ | 19.00") so the receipt
+ * parser never discards real items sitting beside their barcode line.
+ */
 export function formatPaddleLines(result: Pick<PaddleOcrResult, 'lines' | 'text'>): string {
   if (!result.lines?.length) return result.text ?? ''
   return result.lines
-    .map((line) =>
-      line
+    .map((line) => {
+      const sorted = [...line].sort((a, b) => a.box.x - b.box.x)
+      const cleaned = sorted
         .map((token) => token.text.trim())
-        .filter(Boolean)
+        .filter((t) => Boolean(t) && !isNoiseToken(t))
         .join(' ')
-    )
+      return cleaned
+    })
     .filter(Boolean)
     .join('\n')
 }
@@ -178,9 +182,9 @@ export async function paddleOcrReceipt(
   onProgress?: (progress: number, status: string) => void
 ): Promise<PaddleScanOutput> {
   const service = await getPaddleService(onProgress)
-  onProgress?.(0.85, 'Reading receipt with PP-OCRv5…')
+  onProgress?.(0.82, 'Preprocessing & reading with PP-OCRv5…')
 
-  const canvas = await imageToCanvas(imageSrc)
+  const canvas = await preprocessCanvasForNeuralOcr(imageSrc)
   try {
     const result = await service.recognize(canvas, { noCache: true })
     onProgress?.(1, 'Done')

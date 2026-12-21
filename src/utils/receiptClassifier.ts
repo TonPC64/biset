@@ -26,10 +26,10 @@ const STORE_RULES: Array<{ key: string; pattern: RegExp }> = [
 ]
 
 const DATE_RE = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/g
-// Match integers with optional thousands separators (1,054 or 1,054.00) or plain decimal (621.50).
+// Match integers with optional thousands separators (1,054 or 1,054.00 or OCR "1.054.00") or plain decimal (621.50).
 // Avoid treating a thousands comma in "1,054" as a decimal point ("1.05").
 const TOTAL_RE =
-  /(?:^|\s)(?:grand\s*)?(?:total|รวม(?:ทั้งสิ้น|เงิน|สุทธิ)?)\s*[:.]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+(?:\.\d{2})?)(?=\s|$)/im
+  /(?:^|\s)(?:grand\s*)?(?:total|รวม(?:ทั้งสิ้น|เงิน|สุทธิ)?)\s*[:.]?\s*(\d{1,3}(?:[.,]\d{3})+(?:\.\d{2})?|\d+(?:\.\d{2})?)(?=\s|$)/im
 
 const CATEGORY_RULES: Array<{ type: string; pattern: RegExp }> = [
   // Frozen takes priority over meat/fruit keywords (e.g. "FZ สตรอว์เบอร์รี", "FZ ขาหมูเยอรมัน")
@@ -62,7 +62,7 @@ const CATEGORY_RULES: Array<{ type: string; pattern: RegExp }> = [
   {
     type: 'ingredients',
     pattern:
-      /ข้าวสาร|ข้าวหอมมะลิ|หอมมะลิ|น้ำปลา|ซีอิ๊ว|ซอส|น้ำจิ้ม|น้ำมัน(?:พืช|หอยนางรม|งา|มะกอก|รำข้าว)|พริกแกง|กะปิ|ปลาร้า|น้ำตาล|เกลือ|พริกไทย|ผงชูรส|รสดี|คนอร์|น้ำส้มสายชู|มายองเนส|น้ำสลัด|น้ำกระเทียม|กระเทียม|หอมแดง|หอมแขก|หอมใหญ่|พริกขี้หนู|มะนาว|แป้ง|วุ้นเส้น|ทูน่า|ปลากระป๋อง|ไข่ไก่|ไข่เป็ด|แตงกวาดอง|ขิงดอง|มาม่?า|ซัมยัง|ราเม็ง|pickled|ginger|salt|sauce|dress(?:ing)?|pepper|sugar|oil|rice|flour|egg|tuna|curry|paste|garlic|shallot|onion|lime|lemon|chili|vinegar/i
+      /ข้าวสาร|ข้าวหอมมะลิ|หอมมะล[ิี]|น้ำปลา|ซีอิ๊ว|ซอส|น้ำจิ้ม|น้ำมัน(?:พืช|หอยนางรม|งา|มะกอก|รำข้าว)|พริกแกง|กะปิ|ปลาร้า|น้ำตาล|เกลือ|พริกไทย|ผงชูรส|รสดี|คนอร์|น้ำส้มสายชู|มายองเนส|น้ำสลัด|น้ำกระเทียม|กระเทียม|หอมแดง|หอมแขก|หอมใหญ่|พริกขี้หนู|มะนาว|แป้ง|วุ้นเส้น|ทูน่า|ปลากระป๋อง|ไข่ไก่|ไข่เป็ด|แตงกวาดอง|ขิงดอง|มาม่?า|ซัมยัง|ราเม็ง|pickled|ginger|salt|sauce|dress(?:ing)?|pepper|sugar|oil|rice|flour|egg|tuna|curry|paste|garlic|shallot|onion|lime|lemon|chili|vinegar/i
   },
   // Weekly meal cooking items (fresh meats, seafood, vegetables, herbs, mushrooms, noodles/tofu)
   {
@@ -125,7 +125,12 @@ export function detectPrintedTotal(ocrText: string): number | null {
     if (/sub\s*total|ยอดย่อย/i.test(line)) continue
     const m = line.match(TOTAL_RE)
     if (m) {
-      const value = parseFloat(m[1].replace(/,/g, ''))
+      const raw = m[1]
+      // Normalize OCR "1.054.00" (dot misread as thousands separator) -> "1054.00"
+      const normalized = /^\d{1,3}(?:\.\d{3})+\.\d{2}$/.test(raw)
+        ? raw.replace(/\.(?=\d{3}\.)/g, '')
+        : raw.replace(/,/g, '')
+      const value = parseFloat(normalized)
       if (Number.isFinite(value) && value > 0) candidate = value
     }
   }

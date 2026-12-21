@@ -234,8 +234,13 @@ export function parseReceiptLines(ocrText: string): ScannedItem[] {
       continue
     }
 
-    // Standalone discount label: "ลด" on its own or with amount
-    if (isDiscountLabel(line) && awaitingDiscount) {
+    // Standalone discount label: "ลด" on its own or with a negative amount (never "ลด_ปลาอินทรี 209.50" item names)
+    if (
+      isDiscountLabel(line) &&
+      awaitingDiscount &&
+      !line.trim().startsWith('ลด_') &&
+      !INLINE_ITEM_RE.test(line)
+    ) {
       awaitingDiscount = false
       const amt = extractAmount(line)
       if (amt > 0 && currentPrice !== null) currentPrice -= amt
