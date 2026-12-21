@@ -12,7 +12,7 @@ import {
 } from '../src/utils/report'
 import { isValidSheetUrl, monthTabName, sendToSheet, testSheetConnection } from '../src/utils/sheetSync'
 import { GEMINI_MODEL, parseGeminiScanResult, RECEIPT_OCR_PROMPT } from '../src/utils/geminiOcr'
-import { parseReceiptLines } from '../src/utils/receiptParser'
+import { parseReceipt } from '../src/utils/receiptParser'
 import {
   getConfigPath,
   loadConfig,
@@ -438,6 +438,8 @@ async function handleScan(args: string[], io: Io): Promise<number> {
   let date: string | null = null
   let store: string | null = null
   let week: string | null = null
+  let printedTotal: number | null = null
+  let totalMatches: boolean | null = null
   if (engine === 'gemini') {
     if (!geminiKey) {
       throw new CliUsageError(
@@ -463,7 +465,13 @@ async function handleScan(args: string[], io: Io): Promise<number> {
     const worker = await createWorker('tha+eng')
     try {
       const { data } = await worker.recognize(resolve(imagePath))
-      items = parseReceiptLines(data.text)
+      const scanned = parseReceipt(data.text)
+      items = scanned.items
+      date = scanned.date
+      store = scanned.store
+      week = scanned.week
+      printedTotal = scanned.printedTotal
+      totalMatches = scanned.totalMatches
     } finally {
       await worker.terminate()
     }
@@ -477,7 +485,14 @@ async function handleScan(args: string[], io: Io): Promise<number> {
     return 0
   }
 
-  writeJson(io, { engine, date, store, week, items })
+  writeJson(io, {
+    engine,
+    date,
+    store,
+    week,
+    ...(printedTotal !== null ? { printedTotal, totalMatches } : {}),
+    items
+  })
   return 0
 }
 

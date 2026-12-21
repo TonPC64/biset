@@ -275,6 +275,24 @@
           </table>
         </div>
 
+        <div v-if="ocrDone && (detectedDate || detectedStore || totalNote)" class="mb-3 px-1">
+          <div class="flex flex-wrap items-center gap-2 text-xs" style="color: var(--ink-dim)">
+            <span v-if="detectedStore" class="badge badge-sm badge-ghost">
+              Store: {{ detectedStoreLabel }}
+            </span>
+            <span v-if="detectedDate" class="badge badge-sm badge-ghost">
+              Date: {{ detectedDate }}
+            </span>
+            <span
+              v-if="totalNote"
+              class="badge badge-sm"
+              :class="totalMatches === false ? 'badge-warning' : 'badge-success'"
+            >
+              {{ totalNote }}
+            </span>
+          </div>
+        </div>
+
         <div class="flex justify-between items-center mb-4 px-1">
           <button class="gbtn dim" @click="addRow">
             <svg
@@ -368,8 +386,9 @@ import { useRouter } from 'vue-router'
 import Tesseract from 'tesseract.js'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import CroppedImage from '@/components/CroppedImage.vue'
-import { parseReceiptLines, type ScannedItem } from '@/utils/receiptParser'
-import { TYPES } from '@/utils/options'
+import { parseReceipt, type ScannedItem } from '@/utils/receiptParser'
+import { preprocessForOcr } from '@/utils/ocrPreprocess'
+import { findOptionText, STORES, TYPES } from '@/utils/options'
 import {
   geminiScanReceipt,
   getStoredGeminiKey,
@@ -400,6 +419,8 @@ export default defineComponent({
       reviewRows: [] as ReviewRow[],
       detectedDate: null as string | null,
       detectedStore: null as string | null,
+      printedTotal: null as number | null,
+      totalMatches: null as boolean | null,
       errorMsg: '' as string,
       nextRowId: 0,
       showKeyInput: false,
@@ -412,6 +433,15 @@ export default defineComponent({
   computed: {
     total(): number {
       return this.reviewRows.reduce((sum, r) => sum + (r.price || 0), 0)
+    },
+    detectedStoreLabel(): string {
+      return this.detectedStore ? findOptionText(this.detectedStore, STORES) || this.detectedStore : ''
+    },
+    totalNote(): string {
+      if (this.printedTotal === null) return ''
+      return this.totalMatches
+        ? `Total matches receipt (฿${this.formatPrice(this.printedTotal)})`
+        : `Receipt total: ฿${this.formatPrice(this.printedTotal)} — check items`
     }
   },
   methods: {
@@ -441,6 +471,8 @@ export default defineComponent({
         let parsed: ScannedItem[]
         this.detectedDate = null
         this.detectedStore = null
+        this.printedTotal = null
+        this.totalMatches = null
 
         if (this.geminiKey) {
           // Gemini path — fast, accurate, extracts date, store, and item categories (including week1–week5)
@@ -449,8 +481,9 @@ export default defineComponent({
           this.detectedDate = scanned.date
           this.detectedStore = scanned.store
         } else {
-          // Tesseract fallback
-          const { data } = await Tesseract.recognize(this.imageSrc, 'tha+eng', {
+          // Local OCR fallback: adaptive Canvas preprocessing + Tesseract + Thai receipt parser & classifier
+          const processedSrc = await preprocessForOcr(this.imageSrc)
+          const { data } = await Tesseract.recognize(processedSrc, 'tha+eng', {
             logger: (m) => {
               if (m.status === 'recognizing text') this.ocrProgress = m.progress
             }
@@ -461,7 +494,12 @@ export default defineComponent({
             this.reviewRows = []
             return
           }
-          parsed = parseReceiptLines(data.text)
+          const scanned = parseReceipt(data.text)
+          parsed = scanned.items
+          this.detectedDate = scanned.date
+          this.detectedStore = scanned.store
+          this.printedTotal = scanned.printedTotal
+          this.totalMatches = scanned.totalMatches
         }
 
         this.reviewRows = parsed.map((item) => ({
@@ -500,6 +538,8 @@ export default defineComponent({
       this.reviewRows = []
       this.detectedDate = null
       this.detectedStore = null
+      this.printedTotal = null
+      this.totalMatches = null
       this.errorMsg = ''
     },
     jumpBottom() {

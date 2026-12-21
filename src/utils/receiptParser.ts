@@ -1,35 +1,66 @@
+import { classifyItem, detectReceiptMetadata } from './receiptClassifier'
+
 export interface ScannedItem {
   name: string
   price: number
   type?: string | null
 }
 
+export interface ParsedReceipt {
+  date: string | null
+  store: string | null
+  week: string | null
+  printedTotal: number | null
+  itemsTotal: number
+  totalMatches: boolean | null
+  items: ScannedItem[]
+}
+
 const SKIP_PATTERNS = [
-  /Total/i,
-  /\bVat\b/i,
+  /\bTotal\b/i,
+  /Sub\s*Total/i,
+  /\bVat\b|VATABLE|VAT INCLUDED/i,
   /MAST\s/i,
+  /Mastercard/i,
+  /Credit\/Debit/i,
+  /BAY\s*-/i,
   /TIC#/i,
   /NP_/i,
   /Rcpt\s/i,
+  /\bTP\s+\d/i,
   /POS PERMIT/i,
-  /TAX INVOICE/i,
+  /POS ID/i,
+  /TAX INVOICE|TAX ID/i,
   /Tel\./i,
   /\*{3,}/,
   /#Every/i,
   /Version/i,
-  /\bDate\b/i,
-  /Store Code/i,
+  /\bDate\b|วันที่/i,
+  /Store Code|StoreNo/i,
   /Transaction/i,
   /\bType\b/i,
   /\bUPC\b/i,
+  /Item No\./i,
+  /Slip:/i,
+  /PID:/i,
+  /Staff:/i,
+  /Till no\./i,
   /Sale Subtotal/i,
   /Rounding/i,
   /Payment/i,
   /Amount:/i,
   /ขอบคุณ/i,
   /Cashier:/i,
+  /Cashier ID/i,
   /^ลูกค้า/i,
   /^คะแนน/i,
+  /^ประหยัดวันนี้/i,
+  /^เลขที่ใบเสร็จ/i,
+  /^เลขสมาชิก/i,
+  /^The\s*1/i,
+  /^ตรวจแล้ว/i,
+  /^ทอน\b/i,
+  /^Normal Sales/i,
   /^RECEIPT/i,
   /\/PCS/i,
   /\/หน่วย/i,
@@ -38,8 +69,8 @@ const SKIP_PATTERNS = [
 ]
 
 // Price as Tesseract reads it: "75.00", or "75 00" (lost decimal point), "31.0C" (dot-matrix 0 read as C/O),
-// optionally followed by the N/P flag and stray OCR junk
-const PRICE = String.raw`(\d{1,6})[.,\s]([\dCcOo]{2})\s*[NP]?[\s!|.,:;'"]*`
+// optionally followed by the N/P/T/V/A tax flag and stray OCR junk
+const PRICE = String.raw`(\d{1,6})[.,\s]([\dCcOo]{2})\s*[NPTVA]?[\s!|.,:;'"]*`
 
 // Matches: "Thai name   99.00" or "1 ชื่อสินค้า 75.00 N"
 // Requires at least one Thai character in the name part to filter garbage
@@ -51,8 +82,9 @@ function toPrice(int: string, frac: string): number {
 }
 const HAS_THAI = /[฀-๿]/
 
-// Matches: "ลด ชื่อสินค้า    -38.00"
-const INLINE_DISCOUNT_RE = /^ลด\s+(.+?)\s+(-?\d{1,6}\.\d{2})\s*$/
+// Matches: "ลด ชื่อสินค้า    -38.00" or "BOGO   -165.00" or "Mix&Match  -9.00" or "CPN3 - BHT  -18.50"
+const INLINE_DISCOUNT_RE =
+  /^(?:ลด|bogo|mix\s*&\s*match|cpn\S*|2?discount\S*)\b.*?\s+(-\d{1,6}\.\d{2})\s*$/i
 
 function isSkip(line: string): boolean {
   return SKIP_PATTERNS.some((p) => p.test(line))
@@ -125,10 +157,10 @@ export function parseReceiptLines(ocrText: string): ScannedItem[] {
   for (const line of lines) {
     if (isSkip(line)) continue
 
-    // Inline discount: "ลด ชื่อสินค้า    -38.00"
+    // Inline discount: "ลด ชื่อสินค้า    -38.00", "BOGO -165.00", "Mix&Match -9.00", "CPN3 - BHT -18.50"
     const inlineDiscount = line.match(INLINE_DISCOUNT_RE)
     if (inlineDiscount) {
-      const discountAmt = Math.abs(parseFloat(inlineDiscount[2]))
+      const discountAmt = Math.abs(parseFloat(inlineDiscount[1]))
       if (currentPrice !== null) {
         currentPrice = applyDiscount(items, currentPrice, discountAmt)!
         awaitingDiscount = false
@@ -192,4 +224,31 @@ export function parseReceiptLines(ocrText: string): ScannedItem[] {
 
   flush()
   return items
+}
+
+/**
+ * Smart offline receipt parser: extracts metadata (date, store, week, printed total),
+ * parses line items with discounts, auto-classifies each item's category, and checks the sum.
+ */
+export function parseReceipt(ocrText: string): ParsedReceipt {
+  const meta = detectReceiptMetadata(ocrText)
+  const items = parseReceiptLines(ocrText)
+    .filter((item) => item.price > 0)
+    .map((item) => ({
+      ...item,
+      type: classifyItem(item.name, meta.week)
+    }))
+  const itemsTotal = Math.round(items.reduce((sum, item) => sum + item.price, 0) * 100) / 100
+  const totalMatches =
+    meta.printedTotal === null ? null : Math.abs(itemsTotal - meta.printedTotal) <= 1
+
+  return {
+    date: meta.date,
+    store: meta.store,
+    week: meta.week,
+    printedTotal: meta.printedTotal,
+    itemsTotal,
+    totalMatches,
+    items
+  }
 }
