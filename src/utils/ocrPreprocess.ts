@@ -1,23 +1,48 @@
 /**
+ * Compute target OCR dimensions that stay crisp for Tesseract while respecting
+ * mobile Safari / Android WebView canvas memory limits (~4 MP max).
+ */
+export function computeOcrDimensions(
+  naturalWidth: number,
+  naturalHeight: number,
+  opts = { minWidth: 1200, maxWidth: 1800, maxHeight: 2600, maxPixels: 4_000_000 }
+): { width: number; height: number } {
+  if (naturalWidth <= 0 || naturalHeight <= 0) return { width: 1, height: 1 }
+
+  let scale = 1
+  if (naturalWidth < opts.minWidth) {
+    scale = Math.min(2, opts.minWidth / naturalWidth)
+  }
+  if (naturalWidth * scale > opts.maxWidth) {
+    scale = opts.maxWidth / naturalWidth
+  }
+  if (naturalHeight * scale > opts.maxHeight) {
+    scale = opts.maxHeight / naturalHeight
+  }
+  if (naturalWidth * naturalHeight * scale * scale > opts.maxPixels) {
+    scale = Math.sqrt(opts.maxPixels / (naturalWidth * naturalHeight))
+  }
+
+  return {
+    width: Math.max(1, Math.round(naturalWidth * scale)),
+    height: Math.max(1, Math.round(naturalHeight * scale))
+  }
+}
+
+/**
  * Preprocess a receipt image using Canvas 2D before passing it to Tesseract.js.
- * Upscales small crops, converts to grayscale, and applies adaptive mean thresholding
- * (via an integral image) so shadows, glare, and faint thermal ink read cleanly.
+ * Safe across desktop and mobile browsers (iOS Safari, Android Chrome, Firefox, Edge):
+ * caps canvas area at ~4 MP, avoids crossOrigin on blob/data URLs, and releases memory after export.
  */
 export async function preprocessForOcr(imageSrc: string): Promise<string> {
   if (typeof document === 'undefined' || typeof Image === 'undefined') return imageSrc
 
+  let canvas: HTMLCanvasElement | null = null
   try {
     const img = await loadImage(imageSrc)
-    const maxWidth = 2200
-    const minWidth = 1400
-    let scale = 1
-    if (img.naturalWidth > maxWidth) scale = maxWidth / img.naturalWidth
-    else if (img.naturalWidth > 0 && img.naturalWidth < minWidth) scale = Math.min(2, minWidth / img.naturalWidth)
+    const { width, height } = computeOcrDimensions(img.naturalWidth, img.naturalHeight)
 
-    const width = Math.max(1, Math.round(img.naturalWidth * scale))
-    const height = Math.max(1, Math.round(img.naturalHeight * scale))
-
-    const canvas = document.createElement('canvas')
+    canvas = document.createElement('canvas')
     canvas.width = width
     canvas.height = height
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
@@ -79,13 +104,22 @@ export async function preprocessForOcr(imageSrc: string): Promise<string> {
     return canvas.toDataURL('image/png')
   } catch {
     return imageSrc
+  } finally {
+    // Release backing store immediately for low-memory mobile browsers (iOS Safari)
+    if (canvas) {
+      canvas.width = 0
+      canvas.height = 0
+    }
   }
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image()
-    img.crossOrigin = 'anonymous'
+    // Only request CORS for remote URLs; blob:/data: URLs can fail on some mobile WebViews when set
+    if (/^https?:/i.test(src)) {
+      img.crossOrigin = 'anonymous'
+    }
     img.onload = () => resolve(img)
     img.onerror = () => reject(new Error('Failed to load image for OCR preprocessing'))
     img.src = src

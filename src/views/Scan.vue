@@ -481,6 +481,14 @@ export default defineComponent({
           this.detectedDate = scanned.date
           this.detectedStore = scanned.store
         } else {
+          // Yield a frame so mobile browsers paint the loading state before Canvas pixel work
+          await new Promise<void>((resolve) => {
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => resolve())
+            } else {
+              setTimeout(resolve, 0)
+            }
+          })
           // Local OCR fallback: adaptive Canvas preprocessing + Tesseract + Thai receipt parser & classifier
           const processedSrc = await preprocessForOcr(this.imageSrc)
           const { data } = await Tesseract.recognize(processedSrc, 'tha+eng', {
