@@ -1,6 +1,8 @@
-name: UI Snapshots
+name: CI & UI Snapshots
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -46,6 +48,9 @@ jobs:
 
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        run: bunx playwright test e2e/smoke.spec.ts e2e/sheet.spec.ts
 
       - name: Run Playwright UI snapshots
         id: snapshots
