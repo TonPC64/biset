@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { findOptionText, STORES, TYPES } from '../src/utils/options'
@@ -20,6 +21,7 @@ import {
   parsePeopleJson,
   resolveGeminiKey,
   resolvePeople,
+  resolveScanCommand,
   resolveSheetUrl,
   saveConfig
 } from './config'
@@ -38,6 +40,8 @@ COMMANDS
   config clear-sheet-url        Remove saved Google Sheet URL
   config set-gemini-key <key>   Save Gemini API key for receipt OCR
   config clear-gemini-key       Remove saved Gemini API key
+  config set-scan-cmd <cmd>     Save external AI agent/OCR command for scan
+  config clear-scan-cmd         Remove saved external scan command
   report                        Group items by category and compute split report
   scan <image-path>             OCR a receipt image into [{name, price}] items
   sheet test                    Test connection to the configured Google Sheet
@@ -54,8 +58,11 @@ OPTIONS (report)
   --send                        Append the report rows to Google Sheet
 
 OPTIONS (scan)
-  --engine <auto|gemini|tesseract>  OCR engine (default: auto — Gemini if key set, else Tesseract)
-  --format <json|text>              Output format (default: json)
+  --engine <auto|gemini|tesseract|command>
+                                OCR engine (default: auto — command if set, else Gemini, else Tesseract)
+  --cmd <command>               External AI agent/OCR command (placeholders: {image}, {prompt};
+                                also passed via stdin and BISET_IMAGE_PATH / BISET_MIME_TYPE / BISET_OCR_PROMPT)
+  --format <json|text>          Output format (default: json)
 
 OPTIONS (list, config, sheet)
   --format <json|text>          Output format (default: json)
@@ -64,6 +71,7 @@ OPTIONS (list, config, sheet)
 ENVIRONMENT
   BISET_CONFIG                  Override config file path (default: ~/.config/biset/config.json)
   GEMINI_API_KEY                Override Gemini API key
+  BISET_SCAN_COMMAND            Override external scan command
   BISET_SHEET_URL               Override Google Sheet Web app URL
 
 EXAMPLES
@@ -71,6 +79,7 @@ EXAMPLES
   biset config set-people '[{"name":"Ton","percentage":65},{"name":"Amm","percentage":35}]'
   echo '[{"name":"Milk","type":"week1","price":45},{"name":"Apples","type":"fruits","price":80}]' | biset report --store tops
   biset scan ./receipt.jpg --engine gemini
+  biset scan ./receipt.jpg --engine command --cmd 'claude -p "Read the receipt image at {image}"'
   biset report --store tops --date 2026-09-27 --items-file items.json --format tsv --send
 `
 
@@ -248,8 +257,10 @@ async function handleConfig(args: string[], io: Io): Promise<number> {
       people: config.people ?? null,
       sheetUrl: config.sheetUrl ?? null,
       geminiApiKey: maskSecret(config.geminiApiKey),
+      scanCommand: config.scanCommand ?? null,
       envOverrides: {
         GEMINI_API_KEY: Boolean(io.env.GEMINI_API_KEY),
+        BISET_SCAN_COMMAND: Boolean(io.env.BISET_SCAN_COMMAND),
         BISET_SHEET_URL: Boolean(io.env.BISET_SHEET_URL)
       }
     }
@@ -259,7 +270,8 @@ async function handleConfig(args: string[], io: Io): Promise<number> {
           `Config: ${view.path}`,
           `People: ${view.people ? view.people.map((p) => `${p.name} (${p.percentage}%)`).join(', ') : '(not set)'}`,
           `Sheet URL: ${view.sheetUrl ?? '(not set)'}`,
-          `Gemini key: ${view.geminiApiKey ?? '(not set)'}`
+          `Gemini key: ${view.geminiApiKey ?? '(not set)'}`,
+          `Scan command: ${view.scanCommand ?? '(not set)'}`
         ].join('\n') + '\n'
       )
     } else {
@@ -310,6 +322,22 @@ async function handleConfig(args: string[], io: Io): Promise<number> {
     delete config.geminiApiKey
     saveConfig(config, configPath)
     writeJson(io, { ok: true, geminiApiKey: null })
+    return 0
+  }
+
+  if (sub === 'set-scan-cmd') {
+    const cmd = positionals.slice(1).join(' ').trim()
+    if (!cmd) throw new CliUsageError('Usage: biset config set-scan-cmd <command>')
+    config.scanCommand = cmd
+    saveConfig(config, configPath)
+    writeJson(io, { ok: true, scanCommand: cmd })
+    return 0
+  }
+
+  if (sub === 'clear-scan-cmd') {
+    delete config.scanCommand
+    saveConfig(config, configPath)
+    writeJson(io, { ok: true, scanCommand: null })
     return 0
   }
 
@@ -412,26 +440,123 @@ async function handleReport(args: string[], io: Io): Promise<number> {
   return 0
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+function extractAgentScanResult(stdout: string) {
+  const trimmed = stdout.trim()
+  if (!trimmed) {
+    throw new Error('Scan command produced empty output (expected JSON).')
+  }
+  try {
+    return parseGeminiScanResult(trimmed)
+  } catch {
+    // Agents may wrap JSON in prose or a fenced code block.
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+    if (fenced) {
+      return parseGeminiScanResult(fenced[1])
+    }
+    const firstBrace = trimmed.indexOf('{')
+    const lastBrace = trimmed.lastIndexOf('}')
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return parseGeminiScanResult(trimmed.slice(firstBrace, lastBrace + 1))
+    }
+    const firstBracket = trimmed.indexOf('[')
+    const lastBracket = trimmed.lastIndexOf(']')
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+      return parseGeminiScanResult(trimmed.slice(firstBracket, lastBracket + 1))
+    }
+    throw new Error('Scan command output did not contain valid JSON.')
+  }
+}
+
+function runScanCommand(
+  commandTemplate: string,
+  absImagePath: string,
+  mimeType: string,
+  prompt: string,
+  env: NodeJS.ProcessEnv
+): Promise<string> {
+  const command = commandTemplate
+    .replace(/(?:"\{image\}"|'\{image\}'|\{image\})/g, () => shellQuote(absImagePath))
+    .replace(/(?:"\{prompt\}"|'\{prompt\}'|\{prompt\})/g, () => shellQuote(prompt))
+
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, {
+      shell: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...env,
+        BISET_IMAGE_PATH: absImagePath,
+        BISET_MIME_TYPE: mimeType,
+        BISET_OCR_PROMPT: prompt
+      }
+    })
+
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
+
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
+    child.on('error', (err) => reject(err))
+    child.stdin.on('error', () => {
+      // Child may exit before consuming stdin (e.g. when using {prompt} or env vars).
+    })
+    child.stdin.end(prompt, 'utf8')
+
+    child.on('close', (code) => {
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8')
+      const stderr = Buffer.concat(stderrChunks).toString('utf8').trim()
+      if (code !== 0) {
+        reject(new Error(`Scan command exited with code ${code}${stderr ? `: ${stderr}` : ''}`))
+        return
+      }
+      resolvePromise(stdout)
+    })
+  })
+}
+
 async function handleScan(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: {
       engine: { type: 'string', default: 'auto' },
+      cmd: { type: 'string' },
       format: { type: 'string', default: 'json' }
     }
   })
 
   const imagePath = positionals[0]
-  if (!imagePath) throw new CliUsageError('Usage: biset scan <image-path> [--engine auto|gemini|tesseract]')
+  if (!imagePath) {
+    throw new CliUsageError(
+      'Usage: biset scan <image-path> [--engine auto|gemini|tesseract|command] [--cmd <command>]'
+    )
+  }
+
+  const absImagePath = resolve(imagePath)
+  if (!existsSync(absImagePath)) {
+    throw new CliUsageError(`Image file not found: ${absImagePath}`)
+  }
 
   const config = loadConfig(getConfigPath(io.env))
+  const scanCommand = resolveScanCommand(config, io.env, values.cmd)
   const geminiKey = resolveGeminiKey(config, io.env)
   const requested = (values.engine ?? 'auto').toLowerCase()
-  const engine = requested === 'auto' ? (geminiKey ? 'gemini' : 'tesseract') : requested
+  const engine =
+    requested === 'auto'
+      ? scanCommand
+        ? 'command'
+        : geminiKey
+          ? 'gemini'
+          : 'tesseract'
+      : requested
 
-  if (engine !== 'gemini' && engine !== 'tesseract') {
-    throw new CliUsageError(`Invalid --engine "${engine}". Expected: auto, gemini, or tesseract.`)
+  if (engine !== 'gemini' && engine !== 'tesseract' && engine !== 'command') {
+    throw new CliUsageError(
+      `Invalid --engine "${engine}". Expected: auto, gemini, tesseract, or command.`
+    )
   }
 
   let items
@@ -440,14 +565,27 @@ async function handleScan(args: string[], io: Io): Promise<number> {
   let week: string | null = null
   let printedTotal: number | null = null
   let totalMatches: boolean | null = null
-  if (engine === 'gemini') {
+  if (engine === 'command') {
+    if (!scanCommand) {
+      throw new CliUsageError(
+        'Scan command not set. Pass --cmd <command>, run `biset config set-scan-cmd <command>`, or set BISET_SCAN_COMMAND.'
+      )
+    }
+    const mimeType = imageMimeType(absImagePath)
+    const stdout = await runScanCommand(scanCommand, absImagePath, mimeType, RECEIPT_OCR_PROMPT, io.env)
+    const scanned = extractAgentScanResult(stdout)
+    items = scanned.items
+    date = scanned.date
+    store = scanned.store
+    week = scanned.week
+  } else if (engine === 'gemini') {
     if (!geminiKey) {
       throw new CliUsageError(
         'Gemini API key not set. Run `biset config set-gemini-key <key>`, set GEMINI_API_KEY, or use --engine tesseract.'
       )
     }
-    const data = readFileSync(resolve(imagePath)).toString('base64')
-    const mimeType = imageMimeType(imagePath)
+    const data = readFileSync(absImagePath).toString('base64')
+    const mimeType = imageMimeType(absImagePath)
     const { GoogleGenerativeAI } = await import('@google/generative-ai')
     const genAI = new GoogleGenerativeAI(geminiKey)
     const model = genAI.getGenerativeModel({ model: GEMINI_MODEL })
@@ -464,7 +602,7 @@ async function handleScan(args: string[], io: Io): Promise<number> {
     const { createWorker } = await import('tesseract.js')
     const worker = await createWorker('tha+eng')
     try {
-      const { data } = await worker.recognize(resolve(imagePath))
+      const { data } = await worker.recognize(absImagePath)
       const scanned = parseReceipt(data.text)
       items = scanned.items
       date = scanned.date
