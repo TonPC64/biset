@@ -52,10 +52,13 @@ bun run cli config set-people '[{"name":"Alice","percentage":65},{"name":"Bob","
 echo '[{"name":"Milk","type":"week1","price":45}]' | bun run cli report --store tops
 bun run cli report --store tops --date 2026-09-27 --items-file items.json --format tsv --send
 bun run cli scan ./receipt.jpg --engine auto           # extracts date, store, week & categorized items
+bun run cli scan ./receipt.jpg --engine command --cmd 'claude -p "Read {image}"'
 bun run cli sheet test
 ```
 
-Config is stored in `~/.config/biset/config.json` (override with `BISET_CONFIG`). Secrets can also be passed via `GEMINI_API_KEY` and `BISET_SHEET_URL`.
+When using `--engine command` (or saving a default with `bun run cli config set-scan-cmd <cmd>`), Biset runs any AI agent CLI at runtime: it substitutes `{image}` and `{prompt}` placeholders, passes the OCR prompt on `stdin`, sets `BISET_IMAGE_PATH` / `BISET_MIME_TYPE` / `BISET_OCR_PROMPT`, and parses the returned JSON (raw, fenced, or embedded in prose). With `--engine auto`, the order is `command` → `gemini` → `tesseract`.
+
+Config is stored in `~/.config/biset/config.json` (override with `BISET_CONFIG`). Secrets and overrides can also be passed via `GEMINI_API_KEY`, `BISET_SCAN_COMMAND`, and `BISET_SHEET_URL`.
 
 ## Development
 

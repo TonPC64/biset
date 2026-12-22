@@ -8,6 +8,7 @@ export interface CliConfig {
   people?: Person[]
   sheetUrl?: string
   geminiApiKey?: string
+  scanCommand?: string
 }
 
 export function getConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -80,6 +81,15 @@ export function resolveGeminiKey(
   env: NodeJS.ProcessEnv = process.env
 ): string | null {
   const candidate = env.GEMINI_API_KEY ?? config.geminiApiKey
+  return candidate ? candidate.trim() || null : null
+}
+
+export function resolveScanCommand(
+  config: CliConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  overrideCmd?: string
+): string | null {
+  const candidate = overrideCmd ?? env.BISET_SCAN_COMMAND ?? config.scanCommand
   return candidate ? candidate.trim() || null : null
 }
 
