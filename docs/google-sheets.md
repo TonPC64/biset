@@ -8,6 +8,8 @@ When you press **Send to Sheet**, the report rows are added to the tab for the b
 
 ## Your sheet
 
+Start from [`docs/biset-template.xlsx`](./biset-template.xlsx) (**File → Import → Upload** in Google Sheets, then replace `Person 1` / `Person 2` in `N21:O21`, the chart title, and the `H5:H64` / `J5:J64` dropdown validation with your own names), or make sure your existing sheet matches:
+
 - A tab named exactly **`Template`**.
 - Headers in row 4; item rows start at **row 5**.
 - Columns **C:K**: Date, Lists, Prices, Category, Store, Who (1), How many (1), Who (2), How many (2).
@@ -41,12 +43,14 @@ The script can't delete or edit existing cells, but a malicious formula could, f
 
 ## Template fixes worth making
 
-If your sheet came from the original Biset template:
+[`docs/biset-template.xlsx`](./biset-template.xlsx) already includes these fixes. If your sheet came from the original Biset template:
 
 - `N26` should be `=SUMIFS(I5:I1003,F5:F1003,M26)` — it had `I13:I1006,F13:F1006`, which skips rows 5–12.
+- `N34` / `O34` can be wrapped in `IFERROR(...,0)` to avoid `#DIV/0!` when totals are zero.
 - Add any missing stores (e.g. Go Wholesale, Nitori, Lotus online, BigC online, Donki, IKEA, Other) to the data validation list on `G5:G64`.
-- Replace the names in the `H5:H64` / `J5:J64` validation list with your own.
+- Replace the names in `N21:O21`, the chart title, and the `H5:H64` / `J5:J64` validation list with your own.
 - `I2` and `K2` (`=E2*0.65`, `=E2*0.35`) are unused leftovers.
+- `A1` had a stray `,`, and two placeholder chart images (`Chart1`, `Chart3`) can be removed.
 
 ## Troubleshooting
 
